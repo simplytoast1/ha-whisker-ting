@@ -63,7 +63,9 @@ class WhiskerConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            username = user_input[CONF_USERNAME]
+            # Autofill and phone keyboards leave a trailing space, which Cognito
+            # rejects as an unknown user.
+            username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
 
             session = async_get_clientsession(self.hass)
@@ -125,7 +127,9 @@ class WhiskerConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            username = user_input[CONF_USERNAME]
+            # Autofill and phone keyboards leave a trailing space, which Cognito
+            # rejects as an unknown user.
+            username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
 
             session = async_get_clientsession(self.hass)

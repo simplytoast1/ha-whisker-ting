@@ -246,10 +246,10 @@ def _get_hazard_status(state: DeviceState) -> str:
     efh = state.fire_hazard_status.efh_status
     if efh.status == "ReviewedNotFire":
         return "reviewed_not_fire"
-    if efh.level is not None and efh.level > 0:
+    if efh.is_hazard:
         return "hazard_detected"
     ufh = state.fire_hazard_status.ufh_status
-    if ufh.level is not None and ufh.level > 0:
+    if ufh.is_hazard:
         return "hazard_detected"
     return "no_hazards"
 

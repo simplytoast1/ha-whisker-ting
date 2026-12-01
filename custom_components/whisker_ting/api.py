@@ -17,6 +17,7 @@ from .const import (
     API_BASE_URL,
     API_NOTIFICATIONS_ENDPOINT,
     API_USERS_ENDPOINT,
+    HAZARD_STATUS_NO_HAZARD,
     REQUEST_TIMEOUT,
 )
 
@@ -85,6 +86,18 @@ class HazardStatus:
     level: int | None = None
     message: str = "No Hazards Detected"
     hex_color: str = "#00FF00"
+
+    @property
+    def is_hazard(self) -> bool:
+        """Return True when Ting reports this hazard as active.
+
+        A level above 0 is not enough on its own: a reviewed status such as
+        ``ReviewedSuspicious`` keeps a nonzero level while Ting's message, and
+        the app, read "No Hazards Detected".
+        """
+        if self.level is None or self.level <= 0:
+            return False
+        return (self.message or "").strip() != HAZARD_STATUS_NO_HAZARD
 
 
 @dataclass
