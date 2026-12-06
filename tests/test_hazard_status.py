@@ -6,6 +6,7 @@ from custom_components.whisker_ting.api import (
     DeviceState,
     FireHazardStatus,
     HazardStatus,
+    _parse_hazard_status,
 )
 from custom_components.whisker_ting.binary_sensor import BINARY_SENSOR_DESCRIPTIONS
 from custom_components.whisker_ting.sensor import _get_hazard_status
@@ -76,3 +77,33 @@ def test_ufh_follows_the_same_rule() -> None:
     )
     assert _get_hazard_status(real) == "hazard_detected"
     assert _binary("unverified_fire_hazard", real) is True
+
+
+def test_no_hazards_status_with_nonzero_level_reads_clear() -> None:
+    """UFH payload seen on a live account while every other field was clear."""
+    ufh = _parse_hazard_status(
+        {
+            "status": "NoHazards",
+            "timestampUtc": "2024-04-23T07:16:51Z",
+            "level": 2,
+            "message": CLEAR,
+            "hexColor": "#00FF00",
+        }
+    )
+    state = _state(HazardStatus(level=0), ufh)
+    assert _get_hazard_status(state) == "no_hazards"
+    assert _binary("unverified_fire_hazard", state) is False
+
+
+@pytest.mark.parametrize("data", [{"level": 30}, {"level": 30, "message": None}])
+def test_missing_message_does_not_hide_a_hazard(data: dict) -> None:
+    hazard = _parse_hazard_status(data)
+    assert hazard.message is None
+    assert hazard.is_hazard is True
+
+
+@pytest.mark.parametrize("data", [{}, {"level": 0}, {"level": None}])
+def test_missing_message_defaults_to_clear_without_a_level(data: dict) -> None:
+    hazard = _parse_hazard_status(data)
+    assert hazard.message == CLEAR
+    assert hazard.is_hazard is False

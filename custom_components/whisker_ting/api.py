@@ -84,7 +84,7 @@ class HazardStatus:
     status: str | None = None
     timestamp_utc: str | None = None
     level: int | None = None
-    message: str = "No Hazards Detected"
+    message: str | None = HAZARD_STATUS_NO_HAZARD
     hex_color: str = "#00FF00"
 
     @property
@@ -98,6 +98,23 @@ class HazardStatus:
         if self.level is None or self.level <= 0:
             return False
         return (self.message or "").strip() != HAZARD_STATUS_NO_HAZARD
+
+
+def _parse_hazard_status(data: dict[str, Any]) -> HazardStatus:
+    """Parse an EFH or UFH status from the API response.
+
+    A missing message only defaults to the all-clear text when the level is
+    clear too. ``is_hazard`` trusts that text over the level, so filling it in
+    next to a nonzero level would hide a hazard.
+    """
+    level = data.get("level")
+    return HazardStatus(
+        status=data.get("status"),
+        timestamp_utc=data.get("timestampUtc"),
+        level=level,
+        message=data.get("message", None if level else HAZARD_STATUS_NO_HAZARD),
+        hex_color=data.get("hexColor", "#00FF00"),
+    )
 
 
 @dataclass
@@ -541,21 +558,8 @@ class WhiskerApiClient:
         ufh_data = fhs_data.get("ufhStatus") or {}
         hex_colors = fhs_data.get("hexColor") or {}
 
-        efh_status = HazardStatus(
-            status=efh_data.get("status"),
-            timestamp_utc=efh_data.get("timestampUtc"),
-            level=efh_data.get("level"),
-            message=efh_data.get("message", "No Hazards Detected"),
-            hex_color=efh_data.get("hexColor", "#00FF00"),
-        )
-
-        ufh_status = HazardStatus(
-            status=ufh_data.get("status"),
-            timestamp_utc=ufh_data.get("timestampUtc"),
-            level=ufh_data.get("level"),
-            message=ufh_data.get("message", "No Hazards Detected"),
-            hex_color=ufh_data.get("hexColor", "#00FF00"),
-        )
+        efh_status = _parse_hazard_status(efh_data)
+        ufh_status = _parse_hazard_status(ufh_data)
 
         fire_hazard_status = FireHazardStatus(
             learning_mode=fhs_data.get("learningMode", False),
