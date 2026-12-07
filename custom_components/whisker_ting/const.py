@@ -48,7 +48,31 @@ DEVICE_TYPE_FIRE_SENSOR = "FireSensor"
 
 # Hazard status values
 HAZARD_STATUS_NO_HAZARD = "No Hazards Detected"
-HAZARD_STATUS_REVIEWED_NOT_FIRE = "ReviewedNotFire"
+
+# Hazard level bands.
+#
+# The Ting app classifies the numeric ``efhStatus.level`` / ``ufhStatus.level``
+# the API returns into these bands, using exactly these constants (verified from
+# the official app: le=80, ue=89, ae=90, ne=98, he=99, de=100). The level is on a
+# 0-100 scale: anything below 80 is normal/learning signal and is NOT a hazard.
+# The earlier integration treated any ``level > 0`` as a hazard, which is why
+# ordinary non-zero levels (1-79) raised false alarms.
+HAZARD_LEVEL_POTENTIAL_MIN = 80
+HAZARD_LEVEL_POTENTIAL_MAX = 89
+HAZARD_LEVEL_HAZARD_MIN = 90
+HAZARD_LEVEL_HAZARD_MAX = 98
+HAZARD_LEVEL_RESOLUTION_MIN = 99
+HAZARD_LEVEL_RESOLUTION_MAX = 100
+
+# The band a channel resolves to. ``potential`` only ever applies to EFH; the
+# app suppresses it for UFH (a utility hazard has no "suspicious" tier).
+HAZARD_BAND_POTENTIAL = "potential"
+HAZARD_BAND_HAZARD = "hazard"
+HAZARD_BAND_RESOLUTION_PENDING = "resolution_pending"
+
+# Channel identifiers.
+HAZARD_CHANNEL_EFH = "efh"
+HAZARD_CHANNEL_UFH = "ufh"
 
 # Notifications
 API_NOTIFICATIONS_ENDPOINT = "/api/v1/Notifications/history/{user_id}"
@@ -57,19 +81,74 @@ CONF_ALERT_NOTIFICATIONS = "alert_notifications"
 DEFAULT_ALERT_NOTIFICATIONS = False
 
 # Raw Ting notification eventType values the "Alerts" event entity can fire.
-# Unknown types fire as "unknown" with the raw value in attributes.
+# Unknown types fire as "unknown" with the raw value in attributes. This is the
+# full set the Ting app knows (verified from the app's event-type enum); the
+# integration previously knew only a handful, so real alerts fired as "unknown".
 NOTIFICATION_EVENT_TYPES = [
-    "PowerOutage",
-    "PowerOutageAndRestored",
-    "PowerRestored",
+    "Fire",
     "Sag",
     "Swell",
+    "PowerOutage",
+    "PowerOrInternetOutage",
+    "PowerOrInternetRestored",
+    "InternetOrPowerRestored",
+    "PowerOutageAndRestored",
+    "PowerRestored",
+    "InternetRestored",
+    "Online",
+    "Offline",
+    "NoGrounding",
     "WeatherAlert",
-    "FireHazard",
-    "FrozenPipe",
+    "GeneratorOn",
+    "GeneratorOff",
+    "Generator",
+    "UtilityFire",
+    "RecurringPowerQualityProblems",
+    "Jump",
+    "ApmJump",
+    "FrequencyJump",
+    "ElevatedSuspicious",
+    "PersistentLowVoltage",
+    "PersistentHighVoltage",
+    "LowTemperature",
+    "CommunityInternetOutage",
+    "CommunityPowerBrownout",
+    "CommunityPowerOutage",
+    "CommunityPowerSurge",
+    "HighTemperature",
+    "HazardResolutionPending",
+    "HazardResolved",
+    "InterferenceDetected",
+    "FailedInstall",
+    "LowRssi",
+    "LapsingSubscription",
+    "FrozenPipeAlert",
+    "FrozenPipeAlertResolved",
+    "FprColdSensor",
+    "FprPowerOutage",
+    "FprCleared",
     "unknown",
 ]
-POWER_OUTAGE_EVENT_TYPES = {"PowerOutage", "PowerOutageAndRestored", "PowerRestored"}
+# Event types that mean THIS device lost power. Community events are area-wide
+# context and deliberately excluded: they do not mean the device itself is out.
+POWER_OUTAGE_START_EVENT_TYPES = {
+    "PowerOutage",
+    "PowerOrInternetOutage",
+    "FprPowerOutage",
+}
+# Event types that mean power came back (clear an outage).
+POWER_RESTORED_EVENT_TYPES = {
+    "PowerRestored",
+    "InternetRestored",
+    "PowerOrInternetRestored",
+    "InternetOrPowerRestored",
+    "PowerOutageAndRestored",
+    "FprCleared",
+}
+# All device power-state events, used to find the latest transition. Recognising
+# the restored types is what stops the power-outage sensor sticking "on" after a
+# recovery the integration used not to understand.
+POWER_OUTAGE_EVENT_TYPES = POWER_OUTAGE_START_EVENT_TYPES | POWER_RESTORED_EVENT_TYPES
 BROWNOUT_EVENT_TYPES = {"Sag", "Swell"}
 WEATHER_EVENT_TYPES = {"WeatherAlert"}
 # Notification types NOT posted as HA notifications (too noisy / covered elsewhere).

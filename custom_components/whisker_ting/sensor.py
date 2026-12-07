@@ -14,7 +14,13 @@ from homeassistant.components.sensor import (
 from homeassistant.const import EntityCategory, UnitOfElectricPotential
 from homeassistant.util import dt as dt_util
 
-from .const import BROWNOUT_EVENT_TYPES, WEATHER_EVENT_TYPES
+from .const import (
+    BROWNOUT_EVENT_TYPES,
+    HAZARD_BAND_HAZARD,
+    HAZARD_BAND_POTENTIAL,
+    HAZARD_BAND_RESOLUTION_PENDING,
+    WEATHER_EVENT_TYPES,
+)
 from .entity import WhiskerEntity
 
 if TYPE_CHECKING:
@@ -99,7 +105,14 @@ SENSOR_DESCRIPTIONS: tuple[WhiskerSensorEntityDescription, ...] = (
         key="hazard_status",
         translation_key="hazard_status",
         device_class=SensorDeviceClass.ENUM,
-        options=["no_hazards", "hazard_detected", "reviewed_not_fire", "learning"],
+        options=[
+            "no_hazards",
+            "learning",
+            "potential_hazard",
+            "hazard_detected",
+            "resolution_pending",
+            "disconnected",
+        ],
         # Not just an unnecessary wrapper: _get_hazard_status is defined below
         # this tuple, so a direct reference would be a NameError at module
         # load; the lambda defers the lookup to call time.
@@ -238,19 +251,35 @@ def _latest_notification_of(
 
 
 def _get_hazard_status(state: DeviceState) -> str:
-    """Get the overall hazard status."""
-    if state.fire_hazard_status.learning_mode:
-        return "learning"
+    """Get the overall hazard status across both channels.
+
+    Severity precedence, from the app's own banding: a confirmed fire or an
+    active hazard (level 90-98) > resolution-pending (99-100) > a potential
+    (suspicious) EFH signal (80-89) > learning mode > all clear. When the device
+    reported no hazard data for either channel the status is "disconnected"
+    (unknown), never "no_hazards" — missing data is not the same as safe. A
+    reviewed status is no longer special-cased: it is classified by its level
+    like any other, so it can no longer mask an active hazard on the other
+    channel.
+    """
+    fhs = state.fire_hazard_status
+    efh = fhs.efh_status
+    ufh = fhs.ufh_status
+
     if state.is_fire:
         return "hazard_detected"
-    efh = state.fire_hazard_status.efh_status
-    if efh.status == "ReviewedNotFire":
-        return "reviewed_not_fire"
-    if efh.is_hazard:
+
+    bands = {efh.band, ufh.band}
+    if HAZARD_BAND_HAZARD in bands:
         return "hazard_detected"
-    ufh = state.fire_hazard_status.ufh_status
-    if ufh.is_hazard:
-        return "hazard_detected"
+    if HAZARD_BAND_RESOLUTION_PENDING in bands:
+        return "resolution_pending"
+    if HAZARD_BAND_POTENTIAL in bands:
+        return "potential_hazard"
+    if fhs.learning_mode:
+        return "learning"
+    if not efh.has_data and not ufh.has_data:
+        return "disconnected"
     return "no_hazards"
 
 
