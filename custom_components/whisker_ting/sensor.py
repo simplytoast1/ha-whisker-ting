@@ -39,11 +39,16 @@ PARALLEL_UPDATES = 0  # Coordinator handles all updates
 class WhiskerSensorEntityDescription(SensorEntityDescription):
     """Describes a Whisker Ting sensor entity."""
 
-    value_fn: Callable[[DeviceState], Any]
+    value_fn: Callable[[DeviceState], Any] | Callable[[DeviceState, bool], Any]
     # True for sensors fed by the real-time WebSocket stream; these go
     # unavailable when the stream is disconnected/stale rather than showing a
     # frozen last value forever.
     realtime: bool = False
+    # True when value_fn also takes whether the real-time stream is live, so it
+    # can tell "offline" (no data and the stream is down) from "all clear" (no
+    # data but the stream is up). Only the overall hazard_status sensor needs
+    # this; every other value_fn takes the DeviceState alone.
+    needs_live: bool = False
     attributes_fn: Callable[[DeviceState], dict[str, Any] | None] | None = None
 
 
@@ -115,8 +120,11 @@ SENSOR_DESCRIPTIONS: tuple[WhiskerSensorEntityDescription, ...] = (
         ],
         # Not just an unnecessary wrapper: _get_hazard_status is defined below
         # this tuple, so a direct reference would be a NameError at module
-        # load; the lambda defers the lookup to call time.
-        value_fn=lambda state: _get_hazard_status(state),  # noqa: PLW0108
+        # load; the lambda defers the lookup to call time. needs_live feeds it
+        # the stream-liveness flag so a device that reports no hazard data is
+        # read as "disconnected" only when the stream is also down.
+        needs_live=True,
+        value_fn=lambda state, is_live: _get_hazard_status(state, is_live),  # noqa: PLW0108
     ),
     WhiskerSensorEntityDescription(
         key="hazard_message",
@@ -250,17 +258,23 @@ def _latest_notification_of(
     return max(matching, key=lambda n: n.timestamp) if matching else None
 
 
-def _get_hazard_status(state: DeviceState) -> str:
+def _get_hazard_status(state: DeviceState, is_live: bool) -> str:
     """Get the overall hazard status across both channels.
 
     Severity precedence, from the app's own banding: a confirmed fire or an
     active hazard (level 90-98) > resolution-pending (99-100) > a potential
-    (suspicious) EFH signal (80-89) > learning mode > all clear. When the device
-    reported no hazard data for either channel the status is "disconnected"
-    (unknown), never "no_hazards" — missing data is not the same as safe. A
-    reviewed status is no longer special-cased: it is classified by its level
-    like any other, so it can no longer mask an active hazard on the other
-    channel.
+    (suspicious) EFH signal (80-89) > learning mode > all clear. A reviewed
+    status is no longer special-cased: it is classified by its level like any
+    other, so it can no longer mask an active hazard on the other channel.
+
+    When neither channel reported hazard data, ``is_live`` — whether the
+    real-time voltage stream is up — decides between two very different states:
+    a live stream means the device is online and simply reporting no hazard, so
+    this is "no_hazards"; a dead stream means the device is genuinely
+    unreachable, so it is "disconnected" (unknown, not safe). Some devices never
+    populate the hazard fields at all while healthy, so keying "disconnected"
+    off the stream rather than off missing fields stops the sensor sticking
+    there forever on those devices.
     """
     fhs = state.fire_hazard_status
     efh = fhs.efh_status
@@ -278,7 +292,7 @@ def _get_hazard_status(state: DeviceState) -> str:
         return "potential_hazard"
     if fhs.learning_mode:
         return "learning"
-    if not efh.has_data and not ufh.has_data:
+    if not efh.has_data and not ufh.has_data and not is_live:
         return "disconnected"
     return "no_hazards"
 
@@ -335,6 +349,10 @@ class WhiskerSensor(WhiskerEntity, SensorEntity):
         device_state = self.coordinator.data.get(self._device_id)
         if device_state is None:
             return None
+        if self.entity_description.needs_live:
+            return self.entity_description.value_fn(
+                device_state, self.coordinator.voltage_is_live(self._device_id)
+            )
         return self.entity_description.value_fn(device_state)
 
     @property
