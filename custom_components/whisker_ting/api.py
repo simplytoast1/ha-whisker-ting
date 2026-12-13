@@ -17,6 +17,17 @@ from .const import (
     API_BASE_URL,
     API_NOTIFICATIONS_ENDPOINT,
     API_USERS_ENDPOINT,
+    HAZARD_BAND_HAZARD,
+    HAZARD_BAND_POTENTIAL,
+    HAZARD_BAND_RESOLUTION_PENDING,
+    HAZARD_CHANNEL_EFH,
+    HAZARD_CHANNEL_UFH,
+    HAZARD_LEVEL_HAZARD_MAX,
+    HAZARD_LEVEL_HAZARD_MIN,
+    HAZARD_LEVEL_POTENTIAL_MAX,
+    HAZARD_LEVEL_POTENTIAL_MIN,
+    HAZARD_LEVEL_RESOLUTION_MAX,
+    HAZARD_LEVEL_RESOLUTION_MIN,
     REQUEST_TIMEOUT,
 )
 
@@ -76,6 +87,25 @@ def _parse_aware_datetime(value: str | None) -> datetime | None:
     return parsed
 
 
+def _level_band(level: int | None) -> str | None:
+    """Classify a numeric hazard level into the Ting app's band.
+
+    Returns ``HAZARD_BAND_POTENTIAL`` (80-89), ``HAZARD_BAND_HAZARD`` (90-98) or
+    ``HAZARD_BAND_RESOLUTION_PENDING`` (99-100), or ``None`` when the level is
+    below 80 (normal/learning signal) or not a number. The thresholds are the
+    app's own constants; the API reports ``level`` on this 0-100 scale.
+    """
+    if not isinstance(level, int) or isinstance(level, bool):
+        return None
+    if HAZARD_LEVEL_RESOLUTION_MIN <= level <= HAZARD_LEVEL_RESOLUTION_MAX:
+        return HAZARD_BAND_RESOLUTION_PENDING
+    if HAZARD_LEVEL_HAZARD_MIN <= level <= HAZARD_LEVEL_HAZARD_MAX:
+        return HAZARD_BAND_HAZARD
+    if HAZARD_LEVEL_POTENTIAL_MIN <= level <= HAZARD_LEVEL_POTENTIAL_MAX:
+        return HAZARD_BAND_POTENTIAL
+    return None
+
+
 @dataclass
 class HazardStatus:
     """Represents a hazard status (EFH or UFH)."""
@@ -83,8 +113,71 @@ class HazardStatus:
     status: str | None = None
     timestamp_utc: str | None = None
     level: int | None = None
-    message: str = "No Hazards Detected"
+    message: str | None = None
     hex_color: str = "#00FF00"
+    # Which channel this status belongs to. UFH suppresses the "potential" band.
+    channel: str = HAZARD_CHANNEL_EFH
+
+    @property
+    def has_data(self) -> bool:
+        """Return True when the device actually reported this channel.
+
+        A missing level with no status means the device sent no hazard data for
+        this channel (e.g. it is offline). That is "unknown", not "safe", so
+        callers can report it as unavailable rather than all-clear.
+        """
+        return self.level is not None or bool(self.status)
+
+    @property
+    def band(self) -> str | None:
+        """Return this channel's hazard band, or None for normal/learning.
+
+        Classification is purely by numeric level, exactly as the app does it.
+        UFH never resolves to "potential" (utility hazards have no suspicious
+        tier), so an 80-89 level on UFH is treated as normal.
+        """
+        band = _level_band(self.level)
+        if band == HAZARD_BAND_POTENTIAL and self.channel == HAZARD_CHANNEL_UFH:
+            return None
+        return band
+
+    @property
+    def is_potential(self) -> bool:
+        """Return True for an EFH "potential" (suspicious) level, 80-89."""
+        return self.band == HAZARD_BAND_POTENTIAL
+
+    @property
+    def is_hazard(self) -> bool:
+        """Return True when Ting reports an active fire hazard on this channel.
+
+        True for the "hazard" band (level 90-98) and "resolution pending"
+        (99-100), both of which mean a hazard was found and the case is not yet
+        cleared. The "potential" band (80-89) is surfaced separately via
+        ``is_potential`` and the hazard-status enum; it is not a confirmed
+        hazard and deliberately does not trip the safety sensor. Levels below 80
+        are normal/learning signal and are never a hazard, whatever the
+        accompanying message text says.
+        """
+        return self.band in (HAZARD_BAND_HAZARD, HAZARD_BAND_RESOLUTION_PENDING)
+
+
+def _parse_hazard_status(
+    data: dict[str, Any], channel: str = HAZARD_CHANNEL_EFH
+) -> HazardStatus:
+    """Parse an EFH or UFH status from the API response.
+
+    Classification is by numeric ``level`` only (see ``HazardStatus.band``); the
+    ``message`` is descriptive text, stored as-is for display and never used to
+    decide whether a hazard is active.
+    """
+    return HazardStatus(
+        status=data.get("status"),
+        timestamp_utc=data.get("timestampUtc"),
+        level=data.get("level"),
+        message=data.get("message"),
+        hex_color=data.get("hexColor", "#00FF00"),
+        channel=channel,
+    )
 
 
 @dataclass
@@ -528,21 +621,8 @@ class WhiskerApiClient:
         ufh_data = fhs_data.get("ufhStatus") or {}
         hex_colors = fhs_data.get("hexColor") or {}
 
-        efh_status = HazardStatus(
-            status=efh_data.get("status"),
-            timestamp_utc=efh_data.get("timestampUtc"),
-            level=efh_data.get("level"),
-            message=efh_data.get("message", "No Hazards Detected"),
-            hex_color=efh_data.get("hexColor", "#00FF00"),
-        )
-
-        ufh_status = HazardStatus(
-            status=ufh_data.get("status"),
-            timestamp_utc=ufh_data.get("timestampUtc"),
-            level=ufh_data.get("level"),
-            message=ufh_data.get("message", "No Hazards Detected"),
-            hex_color=ufh_data.get("hexColor", "#00FF00"),
-        )
+        efh_status = _parse_hazard_status(efh_data, HAZARD_CHANNEL_EFH)
+        ufh_status = _parse_hazard_status(ufh_data, HAZARD_CHANNEL_UFH)
 
         fire_hazard_status = FireHazardStatus(
             learning_mode=fhs_data.get("learningMode", False),

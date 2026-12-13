@@ -456,6 +456,27 @@ def test_power_outage_derivation():
     )
     assert _is_power_outage(dev([outage_with_none_timestamp])) is False
 
+    # A recovery reported as one of the newer restored types clears the outage
+    # (these used not to be recognised, leaving the sensor stuck "on").
+    power_or_internet_restored = _notif(
+        id="pir",
+        event_type="PowerOrInternetRestored",
+        serial_number="TG-0001",
+        timestamp=t0 + timedelta(minutes=20),
+        sent_utc=t0 + timedelta(minutes=20),
+    )
+    assert _is_power_outage(dev([new_outage, power_or_internet_restored])) is False
+
+    # A community-wide outage is area context, not this device losing power.
+    community_outage = _notif(
+        id="co",
+        event_type="CommunityPowerOutage",
+        serial_number="TG-0001",
+        timestamp=t0 + timedelta(minutes=25),
+        sent_utc=t0 + timedelta(minutes=25),
+    )
+    assert _is_power_outage(dev([community_outage])) is False
+
 
 def test_last_event_sensors():
     t0 = dt_util.utcnow()

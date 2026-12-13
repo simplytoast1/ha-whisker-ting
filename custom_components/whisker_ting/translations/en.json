@@ -89,9 +89,11 @@
         "name": "Hazard Status",
         "state": {
           "no_hazards": "No Hazards",
+          "learning": "Learning",
+          "potential_hazard": "Potential Hazard",
           "hazard_detected": "Hazard Detected",
-          "reviewed_not_fire": "Reviewed - Not Fire",
-          "learning": "Learning"
+          "resolution_pending": "Hazard Resolution Pending",
+          "disconnected": "Disconnected"
         }
       },
       "hazard_message": {

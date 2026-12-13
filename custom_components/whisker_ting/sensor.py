@@ -14,7 +14,13 @@ from homeassistant.components.sensor import (
 from homeassistant.const import EntityCategory, UnitOfElectricPotential
 from homeassistant.util import dt as dt_util
 
-from .const import BROWNOUT_EVENT_TYPES, WEATHER_EVENT_TYPES
+from .const import (
+    BROWNOUT_EVENT_TYPES,
+    HAZARD_BAND_HAZARD,
+    HAZARD_BAND_POTENTIAL,
+    HAZARD_BAND_RESOLUTION_PENDING,
+    WEATHER_EVENT_TYPES,
+)
 from .entity import WhiskerEntity
 
 if TYPE_CHECKING:
@@ -33,11 +39,16 @@ PARALLEL_UPDATES = 0  # Coordinator handles all updates
 class WhiskerSensorEntityDescription(SensorEntityDescription):
     """Describes a Whisker Ting sensor entity."""
 
-    value_fn: Callable[[DeviceState], Any]
+    value_fn: Callable[[DeviceState], Any] | Callable[[DeviceState, bool], Any]
     # True for sensors fed by the real-time WebSocket stream; these go
     # unavailable when the stream is disconnected/stale rather than showing a
     # frozen last value forever.
     realtime: bool = False
+    # True when value_fn also takes whether the real-time stream is live, so it
+    # can tell "offline" (no data and the stream is down) from "all clear" (no
+    # data but the stream is up). Only the overall hazard_status sensor needs
+    # this; every other value_fn takes the DeviceState alone.
+    needs_live: bool = False
     attributes_fn: Callable[[DeviceState], dict[str, Any] | None] | None = None
 
 
@@ -99,11 +110,21 @@ SENSOR_DESCRIPTIONS: tuple[WhiskerSensorEntityDescription, ...] = (
         key="hazard_status",
         translation_key="hazard_status",
         device_class=SensorDeviceClass.ENUM,
-        options=["no_hazards", "hazard_detected", "reviewed_not_fire", "learning"],
+        options=[
+            "no_hazards",
+            "learning",
+            "potential_hazard",
+            "hazard_detected",
+            "resolution_pending",
+            "disconnected",
+        ],
         # Not just an unnecessary wrapper: _get_hazard_status is defined below
         # this tuple, so a direct reference would be a NameError at module
-        # load; the lambda defers the lookup to call time.
-        value_fn=lambda state: _get_hazard_status(state),  # noqa: PLW0108
+        # load; the lambda defers the lookup to call time. needs_live feeds it
+        # the stream-liveness flag so a device that reports no hazard data is
+        # read as "disconnected" only when the stream is also down.
+        needs_live=True,
+        value_fn=lambda state, is_live: _get_hazard_status(state, is_live),  # noqa: PLW0108
     ),
     WhiskerSensorEntityDescription(
         key="hazard_message",
@@ -237,20 +258,42 @@ def _latest_notification_of(
     return max(matching, key=lambda n: n.timestamp) if matching else None
 
 
-def _get_hazard_status(state: DeviceState) -> str:
-    """Get the overall hazard status."""
-    if state.fire_hazard_status.learning_mode:
-        return "learning"
+def _get_hazard_status(state: DeviceState, is_live: bool) -> str:
+    """Get the overall hazard status across both channels.
+
+    Severity precedence, from the app's own banding: a confirmed fire or an
+    active hazard (level 90-98) > resolution-pending (99-100) > a potential
+    (suspicious) EFH signal (80-89) > learning mode > all clear. A reviewed
+    status is no longer special-cased: it is classified by its level like any
+    other, so it can no longer mask an active hazard on the other channel.
+
+    When neither channel reported hazard data, ``is_live`` — whether the
+    real-time voltage stream is up — decides between two very different states:
+    a live stream means the device is online and simply reporting no hazard, so
+    this is "no_hazards"; a dead stream means the device is genuinely
+    unreachable, so it is "disconnected" (unknown, not safe). Some devices never
+    populate the hazard fields at all while healthy, so keying "disconnected"
+    off the stream rather than off missing fields stops the sensor sticking
+    there forever on those devices.
+    """
+    fhs = state.fire_hazard_status
+    efh = fhs.efh_status
+    ufh = fhs.ufh_status
+
     if state.is_fire:
         return "hazard_detected"
-    efh = state.fire_hazard_status.efh_status
-    if efh.status == "ReviewedNotFire":
-        return "reviewed_not_fire"
-    if efh.level is not None and efh.level > 0:
+
+    bands = {efh.band, ufh.band}
+    if HAZARD_BAND_HAZARD in bands:
         return "hazard_detected"
-    ufh = state.fire_hazard_status.ufh_status
-    if ufh.level is not None and ufh.level > 0:
-        return "hazard_detected"
+    if HAZARD_BAND_RESOLUTION_PENDING in bands:
+        return "resolution_pending"
+    if HAZARD_BAND_POTENTIAL in bands:
+        return "potential_hazard"
+    if fhs.learning_mode:
+        return "learning"
+    if not efh.has_data and not ufh.has_data and not is_live:
+        return "disconnected"
     return "no_hazards"
 
 
@@ -306,6 +349,10 @@ class WhiskerSensor(WhiskerEntity, SensorEntity):
         device_state = self.coordinator.data.get(self._device_id)
         if device_state is None:
             return None
+        if self.entity_description.needs_live:
+            return self.entity_description.value_fn(
+                device_state, self.coordinator.voltage_is_live(self._device_id)
+            )
         return self.entity_description.value_fn(device_state)
 
     @property

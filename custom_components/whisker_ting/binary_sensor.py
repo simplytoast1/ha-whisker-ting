@@ -12,7 +12,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.const import EntityCategory
 
-from .const import POWER_OUTAGE_EVENT_TYPES
+from .const import POWER_OUTAGE_EVENT_TYPES, POWER_OUTAGE_START_EVENT_TYPES
 from .entity import WhiskerEntity
 
 if TYPE_CHECKING:
@@ -28,7 +28,12 @@ PARALLEL_UPDATES = 0  # Coordinator handles all updates
 
 
 def _is_power_outage(state: DeviceState) -> bool:
-    """Return True while the device's most recent power event is an unrestored outage."""
+    """Return True while the device's most recent power event is an unrestored outage.
+
+    Both outage-start and power-restored events are considered when finding the
+    latest transition, so a recovery correctly clears the sensor instead of
+    leaving it stuck "on" (the restored event types used not to be recognised).
+    """
     power = [
         n
         for n in state.notifications
@@ -37,14 +42,16 @@ def _is_power_outage(state: DeviceState) -> bool:
     if not power:
         return False
     latest = max(power, key=lambda n: n.timestamp)
-    return latest.event_type == "PowerOutage"
+    return latest.event_type in POWER_OUTAGE_START_EVENT_TYPES
 
 
 @dataclass(frozen=True, kw_only=True)
 class WhiskerBinarySensorEntityDescription(BinarySensorEntityDescription):
     """Describes a Whisker Ting binary sensor entity."""
 
-    value_fn: Callable[[DeviceState], bool]
+    # May return None for a channel the device did not report, so the safety
+    # sensor reads unknown rather than falsely "safe".
+    value_fn: Callable[[DeviceState], bool | None]
     # True for the connectivity sensor, whose state derives from the live
     # WebSocket stream rather than from a DeviceState field.
     connectivity: bool = False
@@ -63,8 +70,9 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[WhiskerBinarySensorEntityDescription, ...] = (
         translation_key="electrical_fire_hazard",
         device_class=BinarySensorDeviceClass.SAFETY,
         value_fn=lambda state: (
-            state.fire_hazard_status.efh_status.level is not None
-            and state.fire_hazard_status.efh_status.level > 0
+            state.fire_hazard_status.efh_status.is_hazard
+            if state.fire_hazard_status.efh_status.has_data
+            else None
         ),
     ),
     WhiskerBinarySensorEntityDescription(
@@ -72,8 +80,9 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[WhiskerBinarySensorEntityDescription, ...] = (
         translation_key="unverified_fire_hazard",
         device_class=BinarySensorDeviceClass.SAFETY,
         value_fn=lambda state: (
-            state.fire_hazard_status.ufh_status.level is not None
-            and state.fire_hazard_status.ufh_status.level > 0
+            state.fire_hazard_status.ufh_status.is_hazard
+            if state.fire_hazard_status.ufh_status.has_data
+            else None
         ),
     ),
     WhiskerBinarySensorEntityDescription(

@@ -1,6 +1,7 @@
 """Tests for the Whisker Ting config flow (100% of config_flow.py)."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 
@@ -216,3 +217,41 @@ async def test_options_flow(hass: HomeAssistant, mock_client, mock_config_entry)
         "alert_notifications": True,
         "station_ids": {"TG-0001": "1234"},
     }
+
+
+async def test_user_strips_username_whitespace(hass: HomeAssistant, mock_client):
+    """A trailing space from autofill must not reach Cognito or the entry."""
+    with patch(
+        "custom_components.whisker_ting.config_flow.WhiskerApiClient",
+        return_value=mock_client,
+    ) as client_cls:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, "username": f" {TEST_USERNAME} "}
+        )
+        await hass.async_block_till_done()
+
+    assert client_cls.call_args.args[1] == TEST_USERNAME
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == STORED_CREDENTIALS
+
+
+async def test_reauth_strips_username_whitespace(
+    hass: HomeAssistant, mock_client, mock_config_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await mock_config_entry.start_reauth_flow(hass)
+    with patch(
+        "custom_components.whisker_ting.config_flow.WhiskerApiClient",
+        return_value=mock_client,
+    ) as client_cls:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, "username": f"{TEST_USERNAME} "}
+        )
+        await hass.async_block_till_done()
+
+    assert client_cls.call_args.args[1] == TEST_USERNAME
+    assert result["reason"] == "reauth_successful"
+    assert mock_config_entry.data == STORED_CREDENTIALS
