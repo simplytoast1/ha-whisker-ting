@@ -137,15 +137,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: WhiskerConfigEntry) -> b
 
     entry.runtime_data = coordinator
 
-    _async_cleanup_stale_mac_connections(hass, coordinator)
+    _async_cleanup_stale_mac_connections(hass, entry, coordinator)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
     return True
 
 
+def _async_get_entry_device(
+    registry: dr.DeviceRegistry, entry: WhiskerConfigEntry, identifier: tuple[str, str]
+) -> dr.DeviceEntry | None:
+    """Look up this entry's device by identifier.
+
+    Home Assistant 2026.8 added ``async_get_device_by_identifier`` (scoped to a
+    config entry, since identifiers are no longer globally unique) and
+    deprecated ``async_get_device``, which stops working in 2027.8. Fall back to
+    the old call on cores that predate the new API.
+    """
+    if hasattr(registry, "async_get_device_by_identifier"):
+        return registry.async_get_device_by_identifier(identifier, entry.entry_id)
+    return registry.async_get_device(identifiers={identifier})
+
+
 def _async_cleanup_stale_mac_connections(
-    hass: HomeAssistant, coordinator: WhiskerDataUpdateCoordinator
+    hass: HomeAssistant,
+    entry: WhiskerConfigEntry,
+    coordinator: WhiskerDataUpdateCoordinator,
 ) -> None:
     """Drop byte-reversed MAC connections registered by older versions.
 
@@ -159,8 +176,8 @@ def _async_cleanup_stale_mac_connections(
     """
     registry = dr.async_get(hass)
     for device_state in (coordinator.data or {}).values():
-        device = registry.async_get_device(
-            identifiers={(DOMAIN, device_state.serial_number)}
+        device = _async_get_entry_device(
+            registry, entry, (DOMAIN, device_state.serial_number)
         )
         if device is None:
             continue
